@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>rbd-to-rbd · Migrate Ceph RBD Nearly-Zero-Downtime</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">rbd-to-rbd <span id="app-version"></span> <span id="demo-badge" class="pill warn hidden">DEMO SANDBOX</span></div>
+  <nav id="nav" class="hidden" aria-label="Điều hướng chính">
+    <a href="#overview" data-screen="overview">Tổng quan</a>
+    <a href="#doctor" data-screen="doctor">Doctor <span id="doctor-dot" class="dot-none">●</span></a>
+    <a href="#create" data-screen="create">Tạo Migration</a>
+    <a href="#monitor" data-screen="monitor">Theo dõi <span id="active-badge" class="pill run hidden">1</span></a>
+    <a href="#history" data-screen="history">Lịch sử</a>
+  </nav>
+  <div class="session" id="session-info"></div>
+  <button type="button" id="theme-toggle" class="btn small">Giao diện</button>
+  <button type="button" id="logout-btn" class="btn small hidden">Đăng xuất</button>
+</header>
+
+<main id="workspace">
+  <div id="flash" class="msg hidden" role="status" aria-live="polite"></div>
+
+  <!-- Login -->
+  <section id="screen-login" class="hidden">
+    <div class="card login">
+      <p class="eyebrow">RBD-TO-RBD · CEPH MIGRATION</p>
+      <h1>Đăng nhập</h1>
+      <p class="hint">Đăng nhập bằng tài khoản vận hành (tạo qua <code>rbd-ui-passwd add</code>).</p>
+      <form id="login-form" class="form-stack">
+        <label class="lbl">Tài khoản
+          <input type="text" id="login-user" autocomplete="username" maxlength="32" required>
+        </label>
+        <label class="lbl">Mật khẩu
+          <input type="password" id="login-password" autocomplete="current-password" maxlength="128" required>
+        </label>
+        <button type="submit" id="login-submit" class="btn primary">Đăng nhập</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Overview -->
+  <section id="screen-overview" class="hidden">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">TỔNG QUAN</p>
+        <h1>Di chuyển Ceph RBD → Ceph RBD</h1>
+        <p class="hint">Pre-sync dữ liệu trực tuyến khi VM nguồn đang chạy, sau đó Cutover với thời gian downtime tối thiểu.</p>
+      </div>
+      <div class="inline">
+        <button type="button" id="ov-refresh" class="btn">Làm mới</button>
+        <a class="btn primary" href="#create">+ Tạo Migration mới</a>
+      </div>
+    </div>
+
+    <div class="stats" id="ov-stats"></div>
+
+    <div class="row">
+      <div class="card grow3">
+        <div class="bar">
+          <h2>Các cặp Image đang quản lý</h2>
+          <span class="hint push">Quản lý trạng thái Pre-sync, Cutover và Abort</span>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Nguồn → Đích</th>
+                <th>Engine</th>
+                <th>Trạng thái</th>
+                <th>Vòng</th>
+                <th>Delta cuối</th>
+                <th>Downtime</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="ov-pairs"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <aside class="card side">
+        <h2>Cấu hình & Hệ thống</h2>
+        <div id="ov-sys" class="checks"></div>
+        <div class="inline">
+          <button type="button" id="ov-doctor-btn" class="btn primary">Chạy Doctor</button>
+          <a class="btn" href="#doctor">Chi tiết Doctor</a>
+        </div>
+        <details>
+          <summary>Quy trình Nearly-Zero-Downtime</summary>
+          <p class="hint"><strong>1. Pre-sync (0 downtime):</strong> Tạo snapshot nguồn & đồng bộ toàn bộ / delta sang image đích trong lúc VM nguồn vẫn chạy.</p>
+          <p class="hint"><strong>2. Sync Delta:</strong> Đồng bộ bổ sung các thay đổi mới trước giờ G.</p>
+          <p class="hint"><strong>3. Cutover:</strong> Tắt VM nguồn (0 watcher) → đồng bộ delta cuối → kiểm tra dữ liệu → bật VM ở cụm đích.</p>
+        </details>
+      </aside>
+    </div>
+
+    <div class="card">
+      <div class="bar">
+        <h2>Tác vụ gần đây</h2>
+        <a class="push" href="#history">Xem toàn bộ lịch sử →</a>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>ID</th><th>Hành động</th><th>Nguồn → Đích</th><th>Trạng thái</th><th>Pass</th><th>Downtime</th><th>Thời điểm</th><th></th></tr></thead>
+          <tbody id="ov-recent"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Doctor -->
+  <section id="screen-doctor" class="hidden">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">KIỂM TRA MÔI TRƯỜNG</p>
+        <h1>Doctor — Cụm Ceph Nguồn & Đích</h1>
+      </div>
+      <div class="inline">
+        <button type="button" id="doc-run" class="btn primary">Chạy Doctor</button>
+        <button type="button" id="doc-write" class="btn">Chạy + Kiểm tra ghi Đích</button>
+      </div>
+    </div>
+    <div class="card">
+      <div id="doc-summary" class="bar">Chưa chạy kiểm tra.</div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Mức</th><th>Chi tiết kiểm tra</th></tr></thead>
+          <tbody id="doc-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Create Migration -->
+  <section id="screen-create" class="hidden">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">TẠO MIGRATION MỚI</p>
+        <h1>Ghép cặp Image Nguồn → Đích</h1>
+        <p class="hint">Cả cụm Ceph nguồn và cụm Ceph đích đều đã có sẵn RBD image.</p>
+      </div>
+      <a class="btn" href="#overview">← Tổng quan</a>
+    </div>
+
+    <div class="card">
+      <div class="bar">
+        <label class="lbl inline">Pool nguồn <select id="cr-src-pool"></select></label>
+        <label class="lbl inline">Pool đích <select id="cr-dst-pool"></select></label>
+        <button type="button" id="cr-load" class="btn primary">Tải danh sách image</button>
+        <input type="search" id="cr-search" placeholder="Lọc theo tên image..." class="push">
+      </div>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="cr-check-all" aria-label="Chọn tất cả"></th>
+              <th>Image Nguồn</th>
+              <th>Dung lượng</th>
+              <th>Đã dùng</th>
+              <th>Watchers</th>
+              <th>fast-diff</th>
+              <th>Image Đích tương ứng</th>
+              <th>Kết quả Plan</th>
+            </tr>
+          </thead>
+          <tbody id="cr-rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="card grow2">
+        <h2>Tùy chọn đồng bộ</h2>
+        <div class="optgrid">
+          <label class="lbl">Chế độ chạy
+            <select id="cr-action">
+              <option value="presync">2 bước: Pre-sync online → Cutover thủ công (Khuyên dùng)</option>
+              <option value="migrate">Tự động: Pre-sync → Cutover ngay lập tức</option>
+            </select>
+          </label>
+          <label class="lbl">Sync Engine
+            <select id="cr-engine">
+              <option value="diff">diff — RBD snapshot export-diff | import-diff</option>
+              <option value="blocksync">blocksync — Đọc từng chunk 4 MiB (blake2b)</option>
+            </select>
+          </label>
+          <label class="lbl">Số vòng Pre-sync tối đa
+            <input type="number" id="cr-max-passes" min="1" max="50" value="5">
+          </label>
+          <label class="lbl">Ngưỡng hội tụ Delta (MB)
+            <input type="number" id="cr-delta-limit" min="0" max="65536" value="64">
+          </label>
+          <label class="lbl">Giới hạn băng thông (MB/s, 0=max)
+            <input type="number" id="cr-bwlimit" min="0" max="100000" value="0">
+          </label>
+          <label class="lbl">Verify khi Cutover
+            <select id="cr-verify">
+              <option value="diff">diff (kiểm tra snapshot + rbd diff sạch)</option>
+              <option value="full">full (qemu-img compare toàn bộ)</option>
+              <option value="none">none (bỏ qua)</option>
+            </select>
+          </label>
+        </div>
+        <div class="inline">
+          <label class="inline"><input type="checkbox" id="cr-allow-resize"> Tự động resize image đích nếu nhỏ hơn nguồn (--allow-resize)</label>
+          <label class="inline"><input type="checkbox" id="cr-keep-snap"> Giữ lại snapshot final sau cutover</label>
+        </div>
+      </div>
+
+      <aside class="card side">
+        <h2>Thực thi</h2>
+        <p class="hint" id="cr-sel-summary">Chưa chọn image nào.</p>
+        <button type="button" id="cr-plan-btn" class="btn">1. Kiểm tra (Plan)</button>
+        <button type="button" id="cr-start-btn" class="btn primary" disabled>2. Bắt đầu đồng bộ</button>
+        <p class="hint">Phải chạy Plan đạt OK cho tất cả cặp đã chọn trước khi bắt đầu.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- Monitor & Cutover -->
+  <section id="screen-monitor" class="hidden">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">THEO DÕI & CUTOVER</p>
+        <h1 id="mon-title">Chưa chọn tác vụ</h1>
+        <p class="hint" id="mon-sub">Chọn một job từ Tổng quan / Lịch sử hoặc bắt đầu một đợt mới.</p>
+      </div>
+      <div class="inline">
+        <button type="button" id="mon-cancel-btn" class="btn danger hidden">Hủy Job</button>
+        <button type="button" id="mon-kill-btn" class="btn danger solid hidden">Buộc dừng (Kill)</button>
+      </div>
+    </div>
+
+    <div class="segments" id="mon-phases">
+      <span data-phase="presync">1. Pre-sync (Online)</span>
+      <span data-phase="ready_cutover">2. Chờ Cutover</span>
+      <span data-phase="cutover">3. Final Cutover</span>
+      <span data-phase="done">4. Hoàn tất</span>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="k">TRẠNG THÁI JOB</div><div class="v" id="mon-state">-</div></div>
+      <div class="stat"><div class="k">VÒNG HIỆN TẠI</div><div class="v" id="mon-pass">-</div></div>
+      <div class="stat"><div class="k">DELTA GẦN NHẤT</div><div class="v" id="mon-delta">-</div></div>
+      <div class="stat"><div class="k">DOWNTIME CUTOVER</div><div class="v" id="mon-downtime">-</div></div>
+    </div>
+
+    <div class="card">
+      <div class="bar">
+        <strong>Tiến trình truyền dữ liệu</strong>
+        <span id="mon-progress-meta" class="hint push">0%</span>
+      </div>
+      <div class="progress"><div id="mon-bar"></div></div>
+    </div>
+
+    <!-- Cutover Action Panel -->
+    <div id="mon-cutover-card" class="card impact hidden">
+      <div class="bar">
+        <h2>Sẵn sàng Cutover (Nearly-Zero-Downtime)</h2>
+        <span id="mon-watcher-pill" class="pill skip">Đang kiểm tra watcher...</span>
+      </div>
+      <p class="hint" id="mon-watcher-desc">Để đảm bảo toàn vẹn dữ liệu tuyệt đối, hãy tắt máy ảo / ngắt kết nối client ở cụm nguồn trước khi bấm Thực hiện Cutover.</p>
+      <div class="inline">
+        <button type="button" id="mon-check-watcher" class="btn">Kiểm tra lại Watcher</button>
+        <button type="button" id="mon-demo-toggle-watcher" class="btn hidden">DEMO: Bật/Tắt Watcher nguồn</button>
+        <button type="button" id="mon-sync-delta" class="btn">Sync Delta ngay (0 downtime)</button>
+        <button type="button" id="mon-cutover-open" class="btn primary">Thực hiện Cutover →</button>
+        <button type="button" id="mon-abort-open" class="btn danger">Hủy & Dọn snapshot</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="card grow2">
+        <h2>Lịch sử từng vòng đồng bộ (Passes)</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Vòng</th><th>Loại</th><th>Snapshot</th><th>Delta</th><th>Đã truyền</th><th>Thời gian</th><th>Tốc độ</th></tr></thead>
+            <tbody id="mon-passes"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card grow3">
+        <div class="bar">
+          <h2>Console Log trực tiếp</h2>
+          <select id="mon-log-filter" aria-label="Lọc log">
+            <option value="all">Tất cả dòng</option>
+            <option value="warn">Chỉ WARN / ERROR</option>
+            <option value="events">Sự kiện @@</option>
+          </select>
+          <input type="search" id="mon-log-search" placeholder="Tìm log...">
+          <label class="inline small"><input type="checkbox" id="mon-autoscroll" checked> Tự cuộn</label>
+          <a id="mon-download-log" class="btn small" href="#">Tải log</a>
+        </div>
+        <pre id="mon-log" class="log"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- History -->
+  <section id="screen-history" class="hidden">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">LỊCH SỬ</p>
+        <h1>Danh sách các Job đã chạy</h1>
+      </div>
+      <div class="inline">
+        <a id="hist-csv" class="btn" href="/api/jobs.csv">Xuất CSV</a>
+      </div>
+    </div>
+    <div class="card">
+      <div class="bar">
+        <input type="search" id="hist-q" placeholder="Tìm theo ID, image, operator...">
+        <select id="hist-state">
+          <option value="">Tất cả trạng thái</option>
+          <option value="OK">OK</option>
+          <option value="RUNNING">RUNNING</option>
+          <option value="FAIL">FAIL</option>
+          <option value="CANCELLED">CANCELLED</option>
+        </select>
+        <button type="button" id="hist-reload" class="btn">Lọc</button>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>ID</th><th>Hành động</th><th>Nguồn → Đích</th><th>Operator</th><th>Trạng thái</th><th>Pass</th><th>Delta cuối</th><th>Downtime</th><th>Bắt đầu</th><th></th></tr></thead>
+          <tbody id="hist-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Cutover Confirmation Dialog -->
+<dialog id="dlg-cutover">
+  <h2>Xác nhận Cutover</h2>
+  <p class="hint" id="dlg-cut-info"></p>
+  <div id="dlg-cut-warn" class="warning-ack hidden"></div>
+  <label class="inline hidden" id="dlg-cut-force-wrap">
+    <input type="checkbox" id="dlg-cut-force"> Bắt buộc chạy Cutover khi nguồn còn watcher (--force-online, chỉ crash-consistent)
+  </label>
+  <div class="optgrid">
+    <label class="lbl">Verify
+      <select id="dlg-cut-verify">
+        <option value="diff">diff (khuyên dùng)</option>
+        <option value="full">full (qemu-img compare)</option>
+        <option value="none">none</option>
+      </select>
+    </label>
+    <label class="lbl">Giới hạn băng thông (MB/s)
+      <input type="number" id="dlg-cut-bw" min="0" max="100000" value="0">
+    </label>
+  </div>
+  <label class="lbl">Nhập tên image nguồn để xác nhận (<code id="dlg-cut-expect"></code>):
+    <input type="text" id="dlg-cut-confirm" class="wide" autocomplete="off">
+  </label>
+  <div class="bar">
+    <button type="button" id="dlg-cut-cancel" class="btn">Đóng</button>
+    <button type="button" id="dlg-cut-go" class="btn primary push" disabled>Thực hiện Cutover</button>
+  </div>
+</dialog>
+
+<!-- Abort Confirmation Dialog -->
+<dialog id="dlg-abort">
+  <h2>Hủy Migration & Dọn Snapshot</h2>
+  <p class="hint">Thao tác này chỉ xóa các snapshot tạm của tool trên nguồn & đích, không xóa image dữ liệu.</p>
+  <label class="lbl">Nhập tên image nguồn để xác nhận (<code id="dlg-ab-expect"></code>):
+    <input type="text" id="dlg-ab-confirm" class="wide" autocomplete="off">
+  </label>
+  <div class="bar">
+    <button type="button" id="dlg-ab-cancel" class="btn">Đóng</button>
+    <button type="button" id="dlg-ab-go" class="btn danger solid push" disabled>Xác nhận Hủy</button>
+  </div>
+</dialog>
+</body>
+</html>

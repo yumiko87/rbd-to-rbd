@@ -1,0 +1,18 @@
+[Unit]
+Description=rbd-to-rbd Web UI (Ceph RBD Migration)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+Environment=RBDMIG_CONF=/etc/rbd-mig/rbd-migrate.conf
+ExecStart=/opt/rbd-to-rbd-venv/bin/rbd-ui --host 127.0.0.1 --port 8787 --conf /etc/rbd-mig/rbd-migrate.conf --data-dir /var/lib/rbd-ui --users-file /var/lib/rbd-ui/users
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

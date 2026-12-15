@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rbd-to-rbd"
+version = "1.0.0"
+description = "Nearly-zero-downtime Ceph RBD to Ceph RBD image migration CLI and Web UI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+rbd-migrate = "rbdmig.cli:main"
+rbd-ui = "rbdui.web:main"
+rbd-ui-passwd = "rbdui.passwd:main"
+
+[tool.setuptools]
+packages = ["rbdmig", "rbdui"]
+
+[tool.setuptools.package-data]
+rbdui = ["static/*", "deploy/*"]

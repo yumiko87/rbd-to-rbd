@@ -1,0 +1,69 @@
+# rbd-migrate.conf.example — mẫu cấu hình cho /etc/rbd-mig/rbd-migrate.conf
+#
+# Cài đặt:
+#   install -d -m 0700 /etc/rbd-mig
+#   install -m 0600 rbd-migrate.conf.example /etc/rbd-mig/rbd-migrate.conf
+#
+# Hoặc chỉ định đường dẫn khác qua biến môi trường: RBDMIG_CONF=/path/to/rbd-migrate.conf
+# Thứ tự ưu tiên: option CLI > biến môi trường > file conf này > mặc định của tool.
+# File dạng KEY=VALUE (hỗ trợ comment # và dấu nháy), KHÔNG hỗ trợ $VAR hoặc $(...) của bash.
+
+# ---- Cụm Ceph Nguồn (Source) --------------------------------------------------------------------
+#SRC_CEPH_CONF=/etc/ceph/src.conf
+#SRC_RBD_USER=mig-src
+#SRC_KEYRING=/etc/ceph/src.client.mig-src.keyring
+#SRC_RBD_POOL=volumes
+# Danh sách các pool nguồn hiển thị trên UI/list (phân cách dấu phẩy; để trống = dùng SRC_RBD_POOL)
+#SRC_RBD_POOLS=volumes,vms
+
+# ---- Cụm Ceph Đích (Destination) -----------------------------------------------------------------
+#DST_CEPH_CONF=/etc/ceph/dst.conf
+#DST_RBD_USER=mig-dst
+#DST_KEYRING=/etc/ceph/dst.client.mig-dst.keyring
+#DST_RBD_POOL=volumes
+# Danh sách các pool đích hiển thị trên UI/list (phân cách dấu phẩy; để trống = dùng DST_RBD_POOL)
+#DST_RBD_POOLS=volumes,vms
+
+# ---- Đồng bộ & Cutover (Nearly-Zero-Downtime) ----------------------------------------------------
+# Engine đồng bộ:
+#   diff      = (mặc định) dùng RBD snapshot + rbd export-diff | rbd import-diff (nhanh, chuẩn Ceph)
+#   blocksync = đồng bộ trực tiếp từng chunk 4 MiB qua librbd (blake2b-128), hữu ích khi image đích đã có sẵn dữ liệu
+#SYNC_ENGINE=diff
+
+# Số vòng pre-sync tối đa khi VM/client nguồn vẫn đang chạy (mặc định: 5)
+#MAX_PASSES=5
+
+# Ngưỡng hội tụ (MB): khi lượng thay đổi giữa 2 vòng <= giá trị này thì dừng pre-sync, sẵn sàng cutover (mặc định: 64)
+#DELTA_LIMIT_MB=64
+
+# Giới hạn băng thông đồng bộ (MB/s), 0 = không giới hạn (mặc định: 0)
+#BW_LIMIT_MBPS=0
+
+# Kiểm tra dữ liệu khi cutover:
+#   diff = (mặc định) kiểm tra snapshot cuối tồn tại, khớp kích thước và rbd diff trên đích sạch
+#   full = chạy thêm qemu-img compare byte-for-byte giữa snapshot cuối nguồn và đích
+#   none = bỏ qua bước verify
+#VERIFY_MODE=diff
+
+# Tiền tố snapshot tạm của tool trên nguồn & đích (mặc định: mig-sync)
+# Tên snapshot thực tế: <SNAP_PREFIX>-<pair_tag>-p<N> hoặc -final
+#SNAP_PREFIX=mig-sync
+
+# 1 = giữ lại snapshot final trên nguồn & đích sau khi cutover xong; 0 = tự xóa (mặc định: 0)
+#KEEP_FINAL_SNAP=0
+
+# Hook tùy chọn chạy trước/sau cutover (để trống = tắt). Chạy qua subprocess list (shlex.split), không qua shell.
+#PRE_CUTOVER_CMD=
+#POST_CUTOVER_CMD=
+
+# ---- Thư mục trạng thái, khóa & hệ thống ---------------------------------------------------------
+#STATE_ROOT=/var/lib/rbd-mig
+#LOG_ROOT=/var/log/rbd-mig
+#MIG_LOCK=/run/rbd-mig/migrate.lock
+# Hạn chờ (giây) cho các lệnh control-plane (rbd info/ls/status/snap/du/diff, ceph). 0 = tắt. Mặc định: 600
+#MIG_CMD_TIMEOUT=600
+# Python hệ thống có python3-rbd (chỉ cần khi dùng SYNC_ENGINE=blocksync)
+#SYS_PY=/usr/bin/python3
+# Đường dẫn binary rbd và ceph (mặc định tìm trong PATH)
+#RBD_BIN=rbd
+#CEPH_BIN=ceph
