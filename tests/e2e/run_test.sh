@@ -14,7 +14,7 @@ require_root
 MODE="${1:-live}"
 case "$MODE" in live|cutover) ;; *) die "mode phải là live|cutover" ;; esac
 
-RUN_ID="$(date +%Y%m%d-%H%M%S)-$MODE"
+RUN_ID="$(date +%Y%m%d-%H%M%S)-${MODE}-${MIG_ENGINE}$([ "$MIG_QUIESCE" = 1 ] && echo -quiesce || true)"
 R="$WORK/results/$RUN_ID"
 mkdir -p "$R"
 exec > >(tee -a "$R/run.log") 2>&1
@@ -27,6 +27,7 @@ WPID=""
 
 on_exit() {
     local rc=$?
+    fsfreeze -u "$MNT_SRC" 2>/dev/null || true
     if [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null; then touch "$STOP_FILE"; wait "$WPID" || true; fi
     [ $rc -ne 0 ] && log "run_test kết thúc với lỗi rc=$rc (kết quả: $R)"
 }
@@ -41,7 +42,11 @@ mountpoint -q "$MNT_SRC" || die "$MNT_SRC chưa mount (chạy 00_setup.sh)"
 # State riêng cho mỗi lần chạy để không đụng lịch sử cũ
 export STATE_ROOT="$R/state"
 mkdir -p "$STATE_ROOT"
-MIG_COMMON=(--max-passes "$MIG_MAX_PASSES" --delta-limit "$MIG_DELTA_LIMIT_MB" --bwlimit "$MIG_BWLIMIT")
+MIG_COMMON=(--engine "$MIG_ENGINE" --concurrency "$MIG_CONCURRENCY" --whole-object "$MIG_WHOLE_OBJECT" --max-passes "$MIG_MAX_PASSES" --delta-limit "$MIG_DELTA_LIMIT_MB" --bwlimit "$MIG_BWLIMIT")
+QUIESCE_ARGS=()
+if [ "$MIG_QUIESCE" = 1 ]; then
+    QUIESCE_ARGS=(--quiesce-cmd "fsfreeze -f $MNT_SRC" --unquiesce-cmd "fsfreeze -u $MNT_SRC")
+fi
 tsrun() { ( cd "$TOOL_DIR" && python3 "$E2E_DIR/tsrun.py" "$R/events.tsv" -- python3 -m rbdmig --conf "$CONF" "$@" ); }
 
 mark setup_done
@@ -73,7 +78,7 @@ release_src() {
 set +e
 if [ "$MODE" = live ]; then
     mark migrate_start
-    tsrun migrate "$SRC" "$DST" "${MIG_COMMON[@]}" --verify "$MIG_VERIFY" --force-online --progress-json
+    tsrun migrate "$SRC" "$DST" "${MIG_COMMON[@]}" "${QUIESCE_ARGS[@]}" --verify "$MIG_VERIFY" --force-online --progress-json
     MRC=$?
     mark migrate_end
     stop_writer               # migrate xong -> dừng ngay quá trình ghi
@@ -90,7 +95,7 @@ else
         release_src
         rbdmig watchers "$SRC" "$DST"
         mark cutover_start
-        tsrun cutover "$SRC" "$DST" --bwlimit "$MIG_BWLIMIT" --verify "$MIG_VERIFY" --progress-json
+        tsrun cutover "$SRC" "$DST" "${QUIESCE_ARGS[@]}" --bwlimit "$MIG_BWLIMIT" --verify "$MIG_VERIFY" --progress-json
         MRC=$?
     else
         stop_writer
@@ -122,6 +127,7 @@ python3 "$E2E_DIR/compare.py" --mode "$MODE" --run-id "$RUN_ID" \
     --meta "src=$SRC ($SRC_USER)" "dst=$DST ($DST_USER)" "image_size=$IMAGE_SIZE" \
            "prefill_mb=$PREFILL_MB" "fs=$FS_TYPE" "interval_s=$INTERVAL_S" "lines_per_file=$LINES_PER_FILE" \
            "warmup_s=$WARMUP_S" "max_passes=$MIG_MAX_PASSES" "delta_limit_mb=$MIG_DELTA_LIMIT_MB" "verify=$MIG_VERIFY" "bwlimit=$MIG_BWLIMIT" \
+           "engine=$MIG_ENGINE" "concurrency=$MIG_CONCURRENCY" "whole_object=$MIG_WHOLE_OBJECT" "quiesce=$MIG_QUIESCE" \
     || CRC=$?
 
 # ---- 4. Dọn mount -----------------------------------------------------------------------------

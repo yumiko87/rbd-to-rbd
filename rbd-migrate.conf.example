@@ -26,15 +26,38 @@
 
 # ---- Đồng bộ & Cutover (Nearly-Zero-Downtime) ----------------------------------------------------
 # Engine đồng bộ:
-#   diff      = (mặc định) dùng RBD snapshot + rbd export-diff | rbd import-diff (nhanh, chuẩn Ceph)
-#   blocksync = đồng bộ trực tiếp từng chunk 4 MiB qua librbd (blake2b-128), hữu ích khi image đích đã có sẵn dữ liệu
+#   auto      = tự chọn librbd nếu python3-rbd khả dụng, ngược lại dùng diff
+#   librbd    = kết nối librbd thường trực + diff_iterate2 + đọc/ghi song song đa luồng (nhanh nhất trên cụm thật)
+#   diff      = (mặc định) dùng RBD snapshot + rbd export-diff | rbd import-diff (chuẩn Ceph, không cần python3-rbd)
+#   blocksync = đồng bộ từng chunk 4 MiB qua librbd (blake2b-128), hỗ trợ lọc dirty chunk qua diff_iterate2
 #SYNC_ENGINE=diff
+
+# Số luồng đọc/ghi song song cho engine librbd/blocksync (1..128, mặc định: 16)
+#CONCURRENCY=16
+
+# Kích thước pipe buffer Linux (KiB, F_SETPIPE_SZ) cho engine diff (0..65536, 0 = mặc định OS, mặc định: 4096)
+#PIPE_BUF_KB=4096
+
+# Cờ --whole-object cho diff/export-diff (never|auto|always, mặc định: never)
+#   auto = bật ở pass base khi image có fast-diff (giảm tải CPU/metadata trên image lớn)
+#DIFF_WHOLE_OBJECT=never
 
 # Số vòng pre-sync tối đa khi VM/client nguồn vẫn đang chạy (mặc định: 5)
 #MAX_PASSES=5
 
 # Ngưỡng hội tụ (MB): khi lượng thay đổi giữa 2 vòng <= giá trị này thì dừng pre-sync, sẵn sàng cutover (mặc định: 64)
 #DELTA_LIMIT_MB=64
+
+# Mục tiêu downtime cutover (giây, 0 = tắt, chỉ dùng DELTA_LIMIT_MB)
+# Khi > 0, pre-sync chỉ coi là hội tụ khi cả delta <= DELTA_LIMIT_MB và est_cutover_s <= TARGET_DOWNTIME_S
+#TARGET_DOWNTIME_S=0
+
+# 1 = trong lệnh cutover, tự chạy thêm 1 vòng delta online trước PRE_CUTOVER_CMD nếu snapshot cũ quá WARM_CUTOVER_AGE_S giây
+#WARM_CUTOVER=1
+#WARM_CUTOVER_AGE_S=30
+
+# 1 = bỏ qua bước pre-scan `rbd diff` thừa ở vòng final cutover để rút ngắn downtime (mặc định: 1)
+#SKIP_FINAL_DIFF_STATS=1
 
 # Giới hạn băng thông đồng bộ (MB/s), 0 = không giới hạn (mặc định: 0)
 #BW_LIMIT_MBPS=0
@@ -55,6 +78,11 @@
 # Hook tùy chọn chạy trước/sau cutover (để trống = tắt). Chạy qua subprocess list (shlex.split), không qua shell.
 #PRE_CUTOVER_CMD=
 #POST_CUTOVER_CMD=
+
+# Hook tùy chọn làm đóng băng I/O (fsfreeze / virsh domfsfreeze) CHỈ trong vài chục-trăm ms chụp snapshot cuối.
+# UNQUIESCE_CMD luôn được gọi trong khối finally kể cả khi chụp snapshot lỗi.
+#QUIESCE_CMD=
+#UNQUIESCE_CMD=
 
 # ---- Thư mục trạng thái, khóa & hệ thống ---------------------------------------------------------
 #STATE_ROOT=/var/lib/rbd-mig

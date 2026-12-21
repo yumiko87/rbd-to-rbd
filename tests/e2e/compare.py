@@ -20,7 +20,7 @@ import re
 import sys
 import time
 
-SNAP_RE = re.compile(r"pass (\d+) \((\w+)\): creating source snapshot (\S+)")
+SNAP_RE = re.compile(r"pass (\d+) \((\w+)[^)]*\): creating source snapshot (\S+)")
 
 
 def lt(epoch, ms=True):
@@ -331,6 +331,9 @@ def main():
         ("Run ID", a.run_id),
         ("Test case", "TC-01 live migrate (--force-online, writer chạy suốt quá trình)" if a.mode == "live"
          else "TC-02 presync online + cutover chuẩn (dừng writer, 0 watcher)"),
+        ("Engine / concurrency / whole-object / quiesce", "%s / %s / %s / %s" % (
+            meta.get("engine", "diff"), meta.get("concurrency", "-"), meta.get("whole_object", "never"),
+            "fsfreeze" if meta.get("quiesce") == "1" else "off")),
         ("Nguồn → Đích", "%s → %s" % (meta.get("src", "?"), meta.get("dst", "?"))),
         ("Image / FS / prefill", "%s / %s / %s MiB" % (meta.get("image_size"), meta.get("fs"), meta.get("prefill_mb"))),
         ("Bắt đầu migrate", lt(t0)),
@@ -340,7 +343,7 @@ def main():
         ("Tổng dữ liệu truyền (stream)", fmt_b(tot_bytes)),
         ("Tốc độ trung bình (stream/thời gian copy)", "%.2f MB/s" % (tot_bytes / 1048576.0 / tot_secs) if tot_secs else "-"),
         ("Tốc độ trung bình (tổng/tổng thời gian migrate)", "%.2f MB/s" % (tot_bytes / 1048576.0 / mig_dur) if mig_dur else "-"),
-        ("Cửa sổ cutover do tool đo (downtime)", "%s s (sync %s, verify %s, cleanup %s)" % (
+        ("Cửa sổ cutover do tool đo (downtime)", "%s s (sync %s, verify %s; post-cleanup %s)" % (
             dt.get("total", "-"), dt.get("sync", "-"), dt.get("verify", "-"), dt.get("cleanup", "-"))),
     ]
     if app_downtime is not None:

@@ -184,10 +184,12 @@ class CephCluster:
             raise CommandFailed("%s rbd snap rm %s/%s@%s failed: %s" % (self.side, pool, image, snap, res.stderr.strip()))
         return True
 
-    def diff_stats(self, pool, image, snap, from_snap=None):
+    def diff_stats(self, pool, image, snap, from_snap=None, whole_object=False):
         args = ["diff"]
         if from_snap:
             args += ["--from-snap", from_snap]
+        if whole_object:
+            args.append("--whole-object")
         args += ["%s/%s@%s" % (pool, image, snap), "--format", "json"]
         res = self.run_rbd(*args, check=True)
         txt = (res.stdout or "").strip()
@@ -223,10 +225,12 @@ class CephCluster:
             raise CommandFailed("%s rbd rm %s/%s failed: %s" % (self.side, pool, image, res.stderr.strip()))
         return True
 
-    def export_diff_cmd(self, pool, image, snap, from_snap=None):
+    def export_diff_cmd(self, pool, image, snap, from_snap=None, whole_object=False):
         args = ["export-diff", "--no-progress"]
         if from_snap:
             args += ["--from-snap", from_snap]
+        if whole_object:
+            args.append("--whole-object")
         args += ["%s/%s@%s" % (pool, image, snap), "-"]
         return self.rbd_cmd(*args)
 

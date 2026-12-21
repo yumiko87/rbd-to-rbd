@@ -7,11 +7,18 @@ from .util import Die, Exit, format_bytes, out
 
 
 def _add_sync_flags(p, include_presync=True):
-    p.add_argument("--engine", choices=("diff", "blocksync"), default=None, help="Sync engine (diff|blocksync)")
+    p.add_argument("--engine", choices=("diff", "librbd", "blocksync", "auto"), default=None,
+                   help="Sync engine (diff|librbd|blocksync|auto)")
+    p.add_argument("--concurrency", type=int, default=None, metavar="N",
+                   help="Parallel worker count for librbd/blocksync (1..128)")
+    p.add_argument("--whole-object", choices=("never", "auto", "always"), default=None,
+                   help="Use --whole-object for diff/export-diff (never|auto|always)")
     p.add_argument("--bwlimit", type=int, default=None, metavar="MBPS", help="Bandwidth limit in MB/s (0=unlimited)")
     if include_presync:
         p.add_argument("--max-passes", type=int, default=None, metavar="N", help="Maximum pre-sync passes")
         p.add_argument("--delta-limit", type=int, default=None, metavar="MB", help="Converge when delta <= MB")
+        p.add_argument("--target-downtime", type=float, default=None, metavar="SEC",
+                       help="Estimated cutover downtime convergence target in seconds (0=disabled)")
         p.add_argument("--allow-resize", action="store_true", default=None, help="Resize smaller dest image to match source")
 
 
@@ -19,6 +26,12 @@ def _add_cutover_flags(p):
     p.add_argument("--verify", choices=("diff", "full", "none"), default=None, help="Verification mode at cutover")
     p.add_argument("--keep-final-snap", action="store_true", default=None, help="Keep final snapshot on both clusters")
     p.add_argument("--force-online", action="store_true", default=None, help="Allow cutover even with active source watchers")
+    p.add_argument("--no-warm-cutover", dest="warm_cutover", action="store_false", default=None,
+                   help="Skip automatic online warm-delta pass before PRE_CUTOVER_CMD")
+    p.add_argument("--quiesce-cmd", default=None, metavar="CMD",
+                   help="Hook command run immediately before final snapshot (e.g. fsfreeze -f /mnt)")
+    p.add_argument("--unquiesce-cmd", default=None, metavar="CMD",
+                   help="Hook command always run right after final snapshot (e.g. fsfreeze -u /mnt)")
 
 
 def _build_parser():
@@ -107,14 +120,20 @@ def _opts_from_args(cfg, args):
     return engine.RunOpts.from_cfg(
         cfg,
         engine=getattr(args, "engine", None),
+        concurrency=getattr(args, "concurrency", None),
+        whole_object=getattr(args, "whole_object", None),
         max_passes=getattr(args, "max_passes", None),
         delta_limit_mb=getattr(args, "delta_limit", None),
+        target_downtime_s=getattr(args, "target_downtime", None),
+        warm_cutover=getattr(args, "warm_cutover", None),
         bwlimit_mbps=getattr(args, "bwlimit", None),
         verify=getattr(args, "verify", None),
         allow_resize=getattr(args, "allow_resize", None),
         keep_final_snap=getattr(args, "keep_final_snap", None),
         force_online=getattr(args, "force_online", None),
         cold=getattr(args, "cold", None),
+        quiesce_cmd=getattr(args, "quiesce_cmd", None),
+        unquiesce_cmd=getattr(args, "unquiesce_cmd", None),
     )
 
 

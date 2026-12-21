@@ -34,6 +34,10 @@ MIG_MAX_PASSES="${MIG_MAX_PASSES:-5}"
 MIG_DELTA_LIMIT_MB="${MIG_DELTA_LIMIT_MB:-1}"
 MIG_VERIFY="${MIG_VERIFY:-diff}"
 MIG_BWLIMIT="${MIG_BWLIMIT:-0}"     # MB/s, 0 = không giới hạn
+MIG_ENGINE="${MIG_ENGINE:-diff}"    # diff | librbd | blocksync | auto
+MIG_CONCURRENCY="${MIG_CONCURRENCY:-16}"
+MIG_WHOLE_OBJECT="${MIG_WHOLE_OBJECT:-never}"
+MIG_QUIESCE="${MIG_QUIESCE:-0}"     # 1 = bọc fsfreeze quanh snapshot final
 
 # Thư mục làm việc
 WORK="${WORK:-/root/rbdtest}"

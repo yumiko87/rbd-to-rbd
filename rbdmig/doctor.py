@@ -1,7 +1,8 @@
 """Environment & 2-cluster Ceph RBD readiness checks ('rbd-migrate doctor')."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 
-from . import __version__, config, contract, proc
+from . import __version__, config, contract, proc, syncers
 from .ceph import CephCluster
 from .util import CommandFailed, Die, format_bytes, out
 
@@ -74,40 +75,44 @@ def _check_dir_writable(c, label, path, is_file_parent=False):
         c.failed("%s directory %s cannot be created (parent %s not writable)" % (label, target, parent))
 
 
-def _check_cluster(c, cluster):
+def _check_cluster(cluster):
+    """Run cluster health/pool checks and return (rows, meta) for deterministic output ordering."""
+    rows = []
     label = "Source" if cluster.side == "src" else "Dest"
     if not os.path.isfile(cluster.conf) or not os.access(cluster.conf, os.R_OK):
-        c.failed("%s ceph.conf not readable: %s" % (label, cluster.conf))
-        return None
-    c.passed_ok("%s ceph.conf readable: %s (user=%s)" % (label, cluster.conf, cluster.user))
+        rows.append(("FAIL", "%s ceph.conf not readable: %s" % (label, cluster.conf)))
+        return rows, None
+    rows.append(("OK", "%s ceph.conf readable: %s (user=%s)" % (label, cluster.conf, cluster.user)))
 
     if cluster.keyring:
         if os.path.isfile(cluster.keyring) and os.access(cluster.keyring, os.R_OK):
-            c.passed_ok("%s keyring readable: %s" % (label, cluster.keyring))
+            rows.append(("OK", "%s keyring readable: %s" % (label, cluster.keyring)))
         else:
-            c.failed("%s keyring not readable: %s" % (label, cluster.keyring))
-            return None
+            rows.append(("FAIL", "%s keyring not readable: %s" % (label, cluster.keyring)))
+            return rows, None
 
-    fsid = None
     try:
         fsid = cluster.fsid()
-        c.passed_ok("%s cluster reachable (fsid=%s)" % (label, fsid))
+        rows.append(("OK", "%s cluster reachable (fsid=%s)" % (label, fsid)))
     except CommandFailed as e:
-        c.failed("%s ceph fsid failed: %s" % (label, e))
-        return None
+        rows.append(("FAIL", "%s ceph fsid failed: %s" % (label, e)))
+        return rows, None
 
     df_info = {}
     for pool in cluster.pools:
         try:
-            imgs = cluster.list_images(pool)
-            df = cluster.pool_df(pool)
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                f_imgs = ex.submit(cluster.list_images, pool)
+                f_df = ex.submit(cluster.pool_df, pool)
+                imgs = f_imgs.result()
+                df = f_df.result()
             avail = format_bytes(df["max_avail_bytes"]) if df else "unknown"
             df_info[pool] = df
-            c.passed_ok("%s pool '%s' accessible (%d image(s), max_avail=%s)"
-                        % (label, pool, len(imgs), avail))
+            rows.append(("OK", "%s pool '%s' accessible (%d image(s), max_avail=%s)"
+                         % (label, pool, len(imgs), avail)))
         except CommandFailed as e:
-            c.failed("%s pool '%s' check failed: %s" % (label, pool, e))
-    return {"fsid": fsid, "pools": cluster.pools, "df": df_info}
+            rows.append(("FAIL", "%s pool '%s' check failed: %s" % (label, pool, e)))
+    return rows, {"fsid": fsid, "pools": cluster.pools, "df": df_info}
 
 
 def run_doctor(cfg=None, write_check=False):
@@ -131,39 +136,52 @@ def run_doctor(cfg=None, write_check=False):
     else:
         c.noted("conf %s not found; using environment and defaults (engine=%s)" % (cfg.conf_path, cfg.SYNC_ENGINE))
 
-    # Binaries
-    for name, binary, required in (
+    # Run binary checks, librbd probe, and both cluster checks in parallel
+    src = CephCluster.from_config(cfg, "src")
+    dst = CephCluster.from_config(cfg, "dst")
+    bins = (
         ("rbd", cfg.RBD_BIN, True),
         ("ceph", cfg.CEPH_BIN, True),
         ("qemu-img", "qemu-img", False),
-    ):
-        res = proc.run([binary, "--version"], capture=True, stderr=proc.CAPTURE, timeout=15)
-        if res.rc == 0:
-            c.passed_ok("%s: %s" % (name, _first_line(res)))
-        elif required:
-            c.failed("%s (%s) not usable (exit %d): %s" % (name, binary, res.rc, _first_line(res)))
+    )
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        f_bins = {name: ex.submit(proc.run, [binary, "--version"], None, True, proc.CAPTURE, 15)
+                  for name, binary, _ in bins}
+        f_py = ex.submit(proc.run, [cfg.SYS_PY, "-I", "-c", "import rados, rbd"], None, True, proc.CAPTURE, 15)
+        f_src = ex.submit(_check_cluster, src)
+        f_dst = ex.submit(_check_cluster, dst)
+
+        for name, binary, required in bins:
+            res = f_bins[name].result()
+            if res.rc == 0:
+                c.passed_ok("%s: %s" % (name, _first_line(res)))
+            elif required:
+                c.failed("%s (%s) not usable (exit %d): %s" % (name, binary, res.rc, _first_line(res)))
+            else:
+                c.noted("%s not found (optional; only needed for --verify full)" % name)
+
+        res_py = f_py.result()
+        if res_py.rc == 0:
+            c.passed_ok("librbd python bindings available in SYS_PY=%s" % cfg.SYS_PY)
+            if cfg.SYNC_ENGINE == "auto":
+                eff = syncers.resolve_engine(cfg, "auto")
+                c.noted("SYNC_ENGINE=auto resolved to '%s'" % eff)
+        elif cfg.SYNC_ENGINE in ("blocksync", "librbd"):
+            c.failed("SYS_PY=%s cannot import rados, rbd (required for SYNC_ENGINE=%s)" % (cfg.SYS_PY, cfg.SYNC_ENGINE))
         else:
-            c.noted("%s not found (optional; only needed for --verify full)" % name)
+            c.noted("python3-rbd not found in SYS_PY=%s (only needed for --engine librbd/blocksync)" % cfg.SYS_PY)
 
-    # librbd python bindings (only required for --engine blocksync)
-    res_py = proc.run([cfg.SYS_PY, "-I", "-c", "import rados, rbd"], capture=True, stderr=proc.CAPTURE, timeout=15)
-    if res_py.rc == 0:
-        c.passed_ok("librbd python bindings available in SYS_PY=%s" % cfg.SYS_PY)
-    elif cfg.SYNC_ENGINE == "blocksync":
-        c.failed("SYS_PY=%s cannot import rados, rbd (required for SYNC_ENGINE=blocksync)" % cfg.SYS_PY)
-    else:
-        c.noted("python3-rbd not found in SYS_PY=%s (only needed for --engine blocksync)" % cfg.SYS_PY)
+        # Local directories
+        _check_dir_writable(c, "STATE_ROOT", cfg.STATE_ROOT)
+        _check_dir_writable(c, "LOG_ROOT", cfg.LOG_ROOT)
+        _check_dir_writable(c, "MIG_LOCK", cfg.MIG_LOCK, is_file_parent=True)
 
-    # Local directories
-    _check_dir_writable(c, "STATE_ROOT", cfg.STATE_ROOT)
-    _check_dir_writable(c, "LOG_ROOT", cfg.LOG_ROOT)
-    _check_dir_writable(c, "MIG_LOCK", cfg.MIG_LOCK, is_file_parent=True)
-
-    # Clusters
-    src = CephCluster.from_config(cfg, "src")
-    dst = CephCluster.from_config(cfg, "dst")
-    src_meta = _check_cluster(c, src)
-    dst_meta = _check_cluster(c, dst)
+        src_rows, src_meta = f_src.result()
+        dst_rows, dst_meta = f_dst.result()
+        for level, msg in src_rows:
+            c.add(level, msg)
+        for level, msg in dst_rows:
+            c.add(level, msg)
 
     if src_meta and dst_meta:
         if src_meta["fsid"] == dst_meta["fsid"] and cfg.SRC_RBD_POOL == cfg.DST_RBD_POOL:

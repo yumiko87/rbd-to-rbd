@@ -186,6 +186,8 @@
           </label>
           <label class="lbl">Sync Engine
             <select id="cr-engine">
+              <option value="auto">auto — Tự chọn librbd nhanh nhất (fallback diff)</option>
+              <option value="librbd">librbd — Kết nối thường trực + đọc/ghi đa luồng</option>
               <option value="diff">diff — RBD snapshot export-diff | import-diff</option>
               <option value="blocksync">blocksync — Đọc từng chunk 4 MiB (blake2b)</option>
             </select>

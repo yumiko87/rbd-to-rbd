@@ -218,6 +218,8 @@ class JobManager:
                 "src_pools": cfg.src_pools(),
                 "dst_pools": cfg.dst_pools(),
                 "engine": cfg.SYNC_ENGINE,
+                "concurrency": int(cfg.CONCURRENCY),
+                "whole_object": cfg.DIFF_WHOLE_OBJECT,
                 "max_passes": int(cfg.MAX_PASSES),
                 "delta_limit_mb": int(cfg.DELTA_LIMIT_MB),
                 "bwlimit_mbps": int(cfg.BW_LIMIT_MBPS),
@@ -272,6 +274,12 @@ class JobManager:
             argv = base + [job.action, job.src, job.dst, "--progress-json"]
             if o.get("engine"):
                 argv += ["--engine", o["engine"]]
+            if o.get("concurrency") is not None:
+                argv += ["--concurrency", str(o["concurrency"])]
+            if o.get("whole_object"):
+                argv += ["--whole-object", o["whole_object"]]
+            if o.get("target_downtime_s") is not None:
+                argv += ["--target-downtime", str(o["target_downtime_s"])]
             if o.get("max_passes") is not None:
                 argv += ["--max-passes", str(o["max_passes"])]
             if o.get("delta_limit_mb") is not None:

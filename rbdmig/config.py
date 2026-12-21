@@ -20,14 +20,23 @@ CONF_VARS = (
     "DST_RBD_POOL",
     "DST_RBD_POOLS",
     "SYNC_ENGINE",
+    "CONCURRENCY",
+    "PIPE_BUF_KB",
+    "DIFF_WHOLE_OBJECT",
     "MAX_PASSES",
     "DELTA_LIMIT_MB",
+    "TARGET_DOWNTIME_S",
+    "WARM_CUTOVER",
+    "WARM_CUTOVER_AGE_S",
+    "SKIP_FINAL_DIFF_STATS",
     "BW_LIMIT_MBPS",
     "VERIFY_MODE",
     "SNAP_PREFIX",
     "KEEP_FINAL_SNAP",
     "PRE_CUTOVER_CMD",
     "POST_CUTOVER_CMD",
+    "QUIESCE_CMD",
+    "UNQUIESCE_CMD",
     "STATE_ROOT",
     "LOG_ROOT",
     "MIG_LOCK",
@@ -49,14 +58,23 @@ DEFAULTS = {
     "DST_RBD_POOL": "volumes",
     "DST_RBD_POOLS": "",
     "SYNC_ENGINE": "diff",
+    "CONCURRENCY": "16",
+    "PIPE_BUF_KB": "4096",
+    "DIFF_WHOLE_OBJECT": "never",
     "MAX_PASSES": "5",
     "DELTA_LIMIT_MB": "64",
+    "TARGET_DOWNTIME_S": "0",
+    "WARM_CUTOVER": "1",
+    "WARM_CUTOVER_AGE_S": "30",
+    "SKIP_FINAL_DIFF_STATS": "1",
     "BW_LIMIT_MBPS": "0",
     "VERIFY_MODE": "diff",
     "SNAP_PREFIX": "mig-sync",
     "KEEP_FINAL_SNAP": "0",
     "PRE_CUTOVER_CMD": "",
     "POST_CUTOVER_CMD": "",
+    "QUIESCE_CMD": "",
+    "UNQUIESCE_CMD": "",
     "STATE_ROOT": "/var/lib/rbd-mig",
     "LOG_ROOT": "/var/log/rbd-mig",
     "MIG_LOCK": "/run/rbd-mig/migrate.lock",
@@ -149,14 +167,34 @@ def load(environ=None, conf_override=None):
             value = DEFAULTS[var]
         cfg.values[var] = value if value is not None else ""
 
-    if cfg.SYNC_ENGINE not in ("diff", "blocksync"):
-        raise Die("SYNC_ENGINE must be 'diff' or 'blocksync', not %r" % cfg.SYNC_ENGINE)
+    if cfg.SYNC_ENGINE not in ("diff", "librbd", "blocksync", "auto"):
+        raise Die("SYNC_ENGINE must be 'diff', 'librbd', 'blocksync', or 'auto', not %r" % cfg.SYNC_ENGINE)
+    if cfg.DIFF_WHOLE_OBJECT not in ("never", "auto", "always"):
+        raise Die("DIFF_WHOLE_OBJECT must be 'never', 'auto', or 'always', not %r" % cfg.DIFF_WHOLE_OBJECT)
     if cfg.VERIFY_MODE not in ("diff", "full", "none"):
         raise Die("VERIFY_MODE must be 'diff', 'full', or 'none', not %r" % cfg.VERIFY_MODE)
-    for var, least in (("MAX_PASSES", 1), ("DELTA_LIMIT_MB", 0), ("BW_LIMIT_MBPS", 0), ("MIG_CMD_TIMEOUT", 0)):
+    for var, least, most in (
+        ("CONCURRENCY", 1, 128),
+        ("PIPE_BUF_KB", 0, 65536),
+        ("MAX_PASSES", 1, None),
+        ("DELTA_LIMIT_MB", 0, None),
+        ("WARM_CUTOVER_AGE_S", 0, None),
+        ("BW_LIMIT_MBPS", 0, None),
+        ("MIG_CMD_TIMEOUT", 0, None),
+    ):
         val = cfg.values[var]
-        if not str(val).isdigit() or int(val) < least:
-            raise Die("%s takes a whole number >= %d, not %r" % (var, least, val))
+        if not str(val).isdigit() or int(val) < least or (most is not None and int(val) > most):
+            bound = "%d..%d" % (least, most) if most is not None else ">= %d" % least
+            raise Die("%s takes a whole number %s, not %r" % (var, bound, val))
+    try:
+        td = float(cfg.TARGET_DOWNTIME_S)
+        if td < 0:
+            raise ValueError("negative")
+    except ValueError:
+        raise Die("TARGET_DOWNTIME_S takes a number >= 0, not %r" % cfg.TARGET_DOWNTIME_S)
+    for var in ("WARM_CUTOVER", "SKIP_FINAL_DIFF_STATS", "KEEP_FINAL_SNAP"):
+        if cfg.values[var] not in ("0", "1"):
+            raise Die("%s must be '0' or '1', not %r" % (var, cfg.values[var]))
     validate_name(cfg.SNAP_PREFIX, "SNAP_PREFIX")
     validate_name(cfg.SRC_RBD_POOL, "SRC_RBD_POOL")
     validate_name(cfg.DST_RBD_POOL, "DST_RBD_POOL")

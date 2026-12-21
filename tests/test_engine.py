@@ -2,10 +2,12 @@
 import io
 import json
 import os
+import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
-from rbdmig import cli, config, contract, doctor, engine
+from rbdmig import cli, config, contract, directsync, doctor, engine, syncers
 from rbdmig.ceph import CephCluster
 from rbdui import sim
 from tests.fake_ceph import FakeCephEnv
@@ -153,6 +155,170 @@ class TestEngineAndCLI(unittest.TestCase):
         parsed = json.loads(buf.getvalue())
         self.assertEqual(len(parsed["src"]), 1)
         self.assertEqual(len(parsed["dst"]), 1)
+
+    def test_quiesce_unquiesce_hooks_and_error_safety(self):
+        size = 4 * 1024 * 1024
+        sim.create_image(self.env.src_dir, "volumes", "vm-q", size, initial_data=b"Q" * 131072)
+        sim.create_image(self.env.dst_dir, "volumes", "vm-q", size)
+
+        trace_file = os.path.join(self.env.root, "hooks.log").replace("\\", "/")
+        py_exe = sys.executable.replace("\\", "/")
+        q_cmd = '"%s" -c "open(\'%s\',\'a\').write(\'Q\\n\')"' % (py_exe, trace_file)
+        uq_cmd = '"%s" -c "open(\'%s\',\'a\').write(\'U\\n\')"' % (py_exe, trace_file)
+
+        # Normal cutover: QUIESCE runs before final snapshot, UNQUIESCE right after
+        rc = cli.main(["--conf", self.env.conf_path, "presync", "volumes/vm-q", "volumes/vm-q", "--max-passes", "1"])
+        self.assertEqual(rc, contract.EXIT_OK)
+        cfg = config.load(conf_override=self.env.conf_path)
+        key = engine.status_all(cfg)["pairs"][0]["key"]
+        rc_c = cli.main(["--conf", self.env.conf_path, "cutover", key,
+                         "--quiesce-cmd", q_cmd, "--unquiesce-cmd", uq_cmd])
+        self.assertEqual(rc_c, contract.EXIT_OK)
+        with open(trace_file, encoding="utf-8") as f:
+            self.assertEqual([x.strip() for x in f if x.strip()], ["Q", "U"])
+
+        # Failure during snap_create: UNQUIESCE MUST STILL run!
+        open(trace_file, "w", encoding="utf-8").close()
+        sim.create_image(self.env.src_dir, "volumes", "vm-qf", size, initial_data=b"F" * 65536)
+        sim.create_image(self.env.dst_dir, "volumes", "vm-qf", size)
+        rc = cli.main(["--conf", self.env.conf_path, "presync", "volumes/vm-qf", "volumes/vm-qf", "--max-passes", "1"])
+        self.assertEqual(rc, contract.EXIT_OK)
+        key2 = [p["key"] for p in engine.status_all(cfg)["pairs"] if p["src_image"] == "vm-qf"][0]
+
+        with mock.patch.object(CephCluster, "snap_create", side_effect=RuntimeError("simulated snap error")):
+            with self.assertRaises(RuntimeError):
+                opts = engine.RunOpts.from_cfg(cfg, quiesce_cmd=q_cmd, unquiesce_cmd=uq_cmd)
+                engine.cutover_pair(cfg, key2, opts=opts)
+        with open(trace_file, encoding="utf-8") as f:
+            self.assertEqual([x.strip() for x in f if x.strip()], ["Q", "U"])
+
+    def test_deferred_cleanup_excluded_from_downtime(self):
+        size = 4 * 1024 * 1024
+        sim.create_image(self.env.src_dir, "volumes", "vm-cln", size, initial_data=b"C" * 131072)
+        sim.create_image(self.env.dst_dir, "volumes", "vm-cln", size)
+
+        cfg = config.load(conf_override=self.env.conf_path)
+        src_c = CephCluster.from_config(cfg, "src")
+        src_c.snap_create("volumes", "vm-cln", "user-snap")
+
+        order = []
+        orig_prune = engine._prune_snaps_parallel
+
+        def tracked_prune(items):
+            import time
+            order.append("prune")
+            time.sleep(0.35)
+            return orig_prune(items)
+
+        orig_hook = engine._run_hook
+
+        def tracked_hook(label, cmd):
+            order.append(label)
+            return orig_hook(label, cmd)
+
+        self.env.write_conf(extra="POST_CUTOVER_CMD='%s -c \"pass\"'\n" % sys.executable.replace("\\", "/"))
+        cfg = config.load(conf_override=self.env.conf_path)
+
+        rc = cli.main(["--conf", self.env.conf_path, "presync", "volumes/vm-cln", "volumes/vm-cln", "--max-passes", "1"])
+        self.assertEqual(rc, contract.EXIT_OK)
+        key = engine.status_all(cfg)["pairs"][0]["key"]
+
+        with mock.patch.object(engine, "_prune_snaps_parallel", side_effect=tracked_prune), \
+             mock.patch.object(engine, "_run_hook", side_effect=tracked_hook):
+            st = engine.cutover_pair(cfg, key)
+
+        # POST_CUTOVER_CMD MUST run before deferred cleanup, and cleanup_seconds > downtime? or separately tracked
+        self.assertEqual(order[0], "POST_CUTOVER_CMD")
+        self.assertEqual(order[1], "prune")
+        self.assertGreaterEqual(st["cleanup_seconds"], 0.3)
+        self.assertEqual([s["name"] for s in src_c.snap_ls("volumes", "vm-cln")], ["user-snap"])
+
+    def test_engine_auto_and_whole_object(self):
+        size = 4 * 1024 * 1024
+        payload = os.urandom(256 * 1024)
+        sim.create_image(self.env.src_dir, "volumes", "vm-auto", size, initial_data=payload)
+        sim.create_image(self.env.dst_dir, "volumes", "vm-auto", size)
+
+        cfg = config.load(conf_override=self.env.conf_path)
+        self.assertEqual(syncers.resolve_engine(cfg, "auto"), "diff")
+
+        rc = cli.main([
+            "--conf", self.env.conf_path, "migrate", "volumes/vm-auto", "volumes/vm-auto",
+            "--engine", "auto", "--whole-object", "auto", "--max-passes", "2", "--delta-limit", "1",
+        ])
+        self.assertEqual(rc, contract.EXIT_OK)
+        self.assertEqual(
+            sim.read_bytes(self.env.src_dir, "volumes", "vm-auto"),
+            sim.read_bytes(self.env.dst_dir, "volumes", "vm-auto"),
+        )
+        st = engine.status_all(cfg)["pairs"][0]
+        self.assertEqual(st["engine"], "diff")
+        self.assertEqual(st["phase"], contract.PHASE_DONE)
+
+    def test_directsync_and_syncers_helpers(self):
+        # split_extents slices large extents and preserves exists boundaries
+        extents = [(0, 9 * 1024 * 1024, True), (9 * 1024 * 1024, 5 * 1024 * 1024, False)]
+        tasks = directsync.split_extents(extents, chunk_size=4 * 1024 * 1024)
+        self.assertEqual(tasks, [
+            (0, 4 * 1024 * 1024, True),
+            (4 * 1024 * 1024, 4 * 1024 * 1024, True),
+            (8 * 1024 * 1024, 1 * 1024 * 1024, True),
+            (9 * 1024 * 1024, 4 * 1024 * 1024, False),
+            (13 * 1024 * 1024, 1 * 1024 * 1024, False),
+        ])
+
+        # RateLimiter enforces deterministic pacing using fake clock/sleeper
+        now = [0.0]
+        sleeps = []
+        rl = directsync.RateLimiter(mbps=1, clock=lambda: now[0], sleeper=lambda d: sleeps.append(round(d, 3)))
+        self.assertEqual(rl.consume(1024 * 1024), 0.0)
+        self.assertAlmostEqual(rl.consume(1024 * 1024), 1.0, places=3)
+        self.assertEqual(sleeps, [1.0])
+        rl0 = directsync.RateLimiter(mbps=0)
+        self.assertEqual(rl0.consume(10 * 1024 * 1024), 0.0)
+
+        # whole_object policy
+        self.assertFalse(syncers.should_use_whole_object("never", "base", True))
+        self.assertTrue(syncers.should_use_whole_object("always", "delta", False))
+        self.assertTrue(syncers.should_use_whole_object("auto", "base", True))
+        self.assertFalse(syncers.should_use_whole_object("auto", "base", False))
+        self.assertFalse(syncers.should_use_whole_object("auto", "delta", True))
+
+    def test_adaptive_convergence_stall_detection(self):
+        size = 8 * 1024 * 1024
+        sim.create_image(self.env.src_dir, "volumes", "vm-stall", size, initial_data=b"S" * 1024)
+        sim.create_image(self.env.dst_dir, "volumes", "vm-stall", size)
+
+        cfg = config.load(conf_override=self.env.conf_path)
+        calls = [0]
+        # Pass 1 = 10 MiB, Pass 2 = 4 MiB, Pass 3 = 4 MiB (stalled >= 90% of pass 2)
+        deltas = [10 * 1024 * 1024, 4 * 1024 * 1024, 4 * 1024 * 1024, 4 * 1024 * 1024, 4 * 1024 * 1024]
+
+        def fake_run_one(cfg_, src, dst, st_dir, st_data, opts, pass_no, snap_name, kind, **kw):
+            idx = calls[0]
+            calls[0] += 1
+            d = deltas[idx]
+            return {
+                "pass_no": pass_no,
+                "kind": kind,
+                "snap": snap_name,
+                "from_snap": st_data.get("last_snap") if pass_no > 1 else None,
+                "delta_bytes": d,
+                "transferred_bytes": d,
+                "seconds": 0.1,
+                "mbps": 40.0,
+                "at": "2026-12-21T00:00:00Z",
+            }
+
+        err_buf = io.StringIO()
+        opts = engine.RunOpts.from_cfg(cfg, max_passes=5, delta_limit_mb=1)
+        with mock.patch.object(engine, "_run_one_pass", side_effect=fake_run_one), \
+             redirect_stderr(err_buf):
+            st = engine.presync_pair(cfg, "volumes/vm-stall", "volumes/vm-stall", opts=opts)
+
+        self.assertEqual(calls[0], 3)  # stopped early instead of running all 5 passes
+        self.assertEqual(st["phase"], contract.PHASE_READY_CUTOVER)
+        self.assertIn("not converging", err_buf.getvalue())
 
 
 if __name__ == "__main__":

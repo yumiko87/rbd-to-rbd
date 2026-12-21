@@ -270,7 +270,7 @@ def cli_rbd(argv):
         elif a == "--format":
             fmt = argv[i + 1]
             i += 2
-        elif a in ("-l", "--long", "--no-progress"):
+        elif a in ("-l", "--long", "--no-progress", "--whole-object"):
             i += 1
         else:
             pos.append(a)

@@ -97,19 +97,33 @@ def validate_options(opts):
         raise Reject(400, "options must be an object")
     clean = {}
     if "engine" in opts and opts["engine"] not in (None, ""):
-        if opts["engine"] not in ("diff", "blocksync"):
-            raise Reject(400, "engine must be diff or blocksync")
+        if opts["engine"] not in ("diff", "librbd", "blocksync", "auto"):
+            raise Reject(400, "engine must be diff, librbd, blocksync, or auto")
         clean["engine"] = opts["engine"]
+    if "whole_object" in opts and opts["whole_object"] not in (None, ""):
+        if opts["whole_object"] not in ("never", "auto", "always"):
+            raise Reject(400, "whole_object must be never, auto, or always")
+        clean["whole_object"] = opts["whole_object"]
     if "verify" in opts and opts["verify"] not in (None, ""):
         if opts["verify"] not in ("diff", "full", "none"):
             raise Reject(400, "verify must be diff, full, or none")
         clean["verify"] = opts["verify"]
-    for key, lo, hi in (("max_passes", 1, 50), ("delta_limit_mb", 0, 65536), ("bwlimit_mbps", 0, 100000)):
+    for key, lo, hi in (
+        ("concurrency", 1, 128),
+        ("max_passes", 1, 50),
+        ("delta_limit_mb", 0, 65536),
+        ("bwlimit_mbps", 0, 100000),
+    ):
         if key in opts and opts[key] not in (None, ""):
             val = opts[key]
             if isinstance(val, bool) or not isinstance(val, int) or not lo <= val <= hi:
                 raise Reject(400, "%s must be an integer %d-%d" % (key, lo, hi))
             clean[key] = val
+    if "target_downtime_s" in opts and opts["target_downtime_s"] not in (None, ""):
+        val = opts["target_downtime_s"]
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not 0 <= float(val) <= 3600:
+            raise Reject(400, "target_downtime_s must be a number 0-3600")
+        clean["target_downtime_s"] = float(val)
     for key in ("allow_resize", "keep_final_snap", "force_online", "cold"):
         if key in opts and opts[key] is not None:
             if not isinstance(opts[key], bool):
